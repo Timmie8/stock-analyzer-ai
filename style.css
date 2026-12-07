@@ -1,0 +1,94 @@
+/* Custom scrollbar */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: #0a0e17; }
+::-webkit-scrollbar-thumb { background: #1f2937; border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: #374151; }
+
+/* Stock card */
+.stock-card {
+    background: linear-gradient(145deg, #0f1520 0%, #0a0e17 100%);
+    border: 1px solid rgba(55, 65, 81, 0.4);
+    border-radius: 12px;
+    overflow: hidden;
+    transition: all 0.25s ease;
+    position: relative;
+}
+
+.stock-card::before {
+    content: '';
+    position: absolute;
+    top: 0; left: 0; right: 0;
+    height: 2px;
+    background: linear-gradient(90deg, transparent, var(--score-color, #374151), transparent);
+    opacity: 0.6;
+}
+
+.stock-card:hover {
+    border-color: rgba(75, 85, 99, 0.7);
+    transform: translateY(-2px);
+    box-shadow: 0 10px 40px rgba(0, 0, 0, 0.4);
+}
+
+/* Score badge */
+.score-badge {
+    font-family: 'JetBrains Mono', monospace;
+    font-weight: 700;
+    font-size: 2rem;
+    line-height: 1;
+    letter-spacing: -0.02em;
+}
+
+.score-missing {
+    color: #4b5563;
+}
+
+/* Component pill */
+.comp-pill {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 10px;
+    background: rgba(17, 24, 39, 0.6);
+    border: 1px solid rgba(55, 65, 81, 0.4);
+    border-radius: 6px;
+    font-family: 'JetBrains Mono', monospace;
+}
+
+.comp-label {
+    font-size: 9px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: #6b7280;
+    font-weight: 500;
+}
+
+.comp-value {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+/* Score color classes */
+.score-bullish { color: #10b981; }
+.score-neutral-high { color: #34d399; }
+.score-neutral { color: #fbbf24; }
+.score-neutral-low { color: #f97316; }
+.score-bearish { color: #ef4444; }
+
+/* Chart container */
+.chart-container {
+    height: 180px;
+    width: 100%;
+    background: #0a0e17;
+    border-top: 1px solid rgba(55, 65, 81, 0.3);
+    border-bottom: 1px solid rgba(55, 65, 81, 0.3);
+}
+
+/* Pulse animation for live indicator */
+@keyframes pulse-dot {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+}
+
+.live-dot {
+    animation: pulse-dot 2s ease-in-out infinite;
+}
