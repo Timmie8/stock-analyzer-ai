@@ -22,22 +22,31 @@ from scoring.master_score import calculate_master_score
 # Configuratie
 # ============================================
 
-# Standaard watchlist — pas aan naar jouw favorieten
-DEFAULT_SYMBOLS = [
-    "AAPL",   # Apple
-    "NVDA",   # NVIDIA
-    "TSLA",   # Tesla
-    "MSFT",   # Microsoft
-    "AMZN",   # Amazon
-    "GOOGL",  # Alphabet
-    "META",   # Meta Platforms
-    "AMD",    # Advanced Micro Devices
-    "NFLX",   # Netflix
-]
+# Probeer watchlist.json te laden, anders gebruik defaults
+WATCHLIST_FILE = "watchlist.json"
 
-# Output pad — moet overeenkomen met wat het dashboard leest
-OUTPUT_DIR = "data"
-OUTPUT_FILE = "results.json"
+def load_watchlist() -> List[str]:
+    """Laad watchlist uit watchlist.json of gebruik defaults."""
+    try:
+        if os.path.exists(WATCHLIST_FILE):
+            with open(WATCHLIST_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                symbols = data.get("symbols", [])
+                if symbols:
+                    print(f"📋 Watchlist geladen uit {WATCHLIST_FILE}: {len(symbols)} aandelen")
+                    return symbols
+    except Exception as e:
+        print(f"⚠️  Kon {WATCHLIST_FILE} niet laden: {e}")
+    
+    # Fallback naar default lijst
+    defaults = [
+        "AAPL", "NVDA", "TSLA", "MSFT", "AMZN", 
+        "GOOGL", "META", "AMD", "NFLX"
+    ]
+    print(f"📋 Standaard watchlist gebruikt: {len(defaults)} aandelen")
+    return defaults
+
+DEFAULT_SYMBOLS = load_watchlist()
 
 
 # ============================================
