@@ -2,9 +2,14 @@ name: Daily Stock Analysis
 
 on:
   schedule:
-    # Draait elke dag om 14:00 UTC (15:00 NL tijd, net na US market open)
+    # Draait elke dag om 14:00 UTC (15:00 NL tijd)
     - cron: '0 14 * * 1-5'
-  workflow_dispatch:  # Handmatig triggerbaar via GitHub UI
+  workflow_dispatch:  # Handmatig triggerbaar
+    inputs:
+      symbols:
+        description: 'Custom symbols (comma-separated, leeg = gebruik watchlist.json)'
+        required: false
+        default: ''
 
 jobs:
   analyze:
@@ -28,8 +33,16 @@ jobs:
           FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
           FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
           ALPHA_VANTAGE_KEY: ${{ secrets.ALPHA_VANTAGE_KEY }}
-          USE_FINBERT: 'false'  # GitHub Actions heeft geen GPU, gebruik keyword fallback
-        run: python main.py
+          USE_FINBERT: 'false'
+        run: |
+          if [ -n "${{ github.event.inputs.symbols }}" ]; then
+            # Custom symbols van workflow dispatch
+            SYMBOLS=$(echo "${{ github.event.inputs.symbols }}" | tr ',' ' ')
+            python main.py $SYMBOLS
+          else
+            # Gebruik watchlist.json of defaults
+            python main.py
+          fi
       
       - name: Commit & push results
         run: |
