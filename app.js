@@ -1,15 +1,18 @@
 /* ============================================================
-   AI Stock Analyzer — live multi-stock dashboard
+   AI Stock Analyzer — VOLLEDIG LIVE (geen Python nodig)
+   Alle 4 componenten direct berekend in browser
    ============================================================ */
 
 const DATA_URL = 'data/results.json';
-const LS_KEY   = 'sa_watchlist_v2';
+const LS_KEYS  = 'sa_api_keys';
+const LS_LIST  = 'sa_watchlist_v3';
 
 const WEIGHTS = { technical: .25, fundamental: .25, sentiment: .30, volume: .20 };
 
-let baseData   = {};   // uit results.json (Python, volledige scores)
-let liveData   = {};   // browser-berekende scores
-let watchlist  = load(LS_KEY, []);
+let baseData   = {};
+let liveData   = {};
+let watchlist  = load(LS_LIST, []);
+let apiKeys    = load(LS_KEYS, { fmp: '', finnhub: '' });
 let charts     = {};
 let busy       = false;
 
@@ -18,12 +21,11 @@ function load(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } c
 function save(k, v) { localStorage.setItem(k, JSON.stringify(v)); }
 
 /* ============================================================
-   1. DATA OPHALEN (Yahoo, met proxy-fallbacks)
+   1. YAHOO FINANCE (Prijs + Volume)
    ============================================================ */
 const PROXIES = [
   u => `https://corsproxy.io/?url=${encodeURIComponent(u)}`,
   u => `https://api.allorigins.win/raw?url=${encodeURIComponent(u)}`,
-  u => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(u)}`,
 ];
 
 async function fetchYahoo(symbol, range = '1y') {
@@ -59,7 +61,118 @@ async function fetchYahoo(symbol, range = '1y') {
 }
 
 /* ============================================================
-   2. INDICATOREN + SCORING (zelfde logica als Python)
+   2. FMP API (Fundamentals) — Direct vanuit browser
+   ============================================================ */
+async function fetchFMP(symbol) {
+  if (!apiKeys.fmp) return { score: null, error: 'Geen FMP key' };
+  
+  try {
+    const base = 'https://financialmodelingprep.com/api/v3';
+    
+    // Ratios ophalen
+    const ratiosUrl = `${base}/ratios/${symbol}?apikey=${apiKeys.fmp}&limit=1`;
+    const ratiosResp = await fetch(ratiosUrl);
+    const ratios = await ratiosResp.json();
+    
+    // Income statement ophalen
+    const incomeUrl = `${base}/income-statement/${symbol}?apikey=${apiKeys.fmp}&limit=2`;
+    const incomeResp = await fetch(incomeUrl);
+    const income = await incomeResp.json();
+    
+    if (!ratios.length || !income.length) {
+      return { score: null, error: 'Geen data' };
+    }
+    
+    const r = ratios[0];
+    const pe = r.priceEarningsRatio || 0;
+    const roe = r.returnOnEquity || 0;
+    
+    const rev_now = income[0].revenue || 0;
+    const rev_prev = income[1]?.revenue || rev_now;
+    const rev_growth = rev_prev ? ((rev_now / rev_prev) - 1) * 100 : 0;
+    
+    let score = 50;
+    
+    // P/E scoring
+    if (pe > 0 && pe < 25) score += 15;
+    else if (pe > 50) score -= 10;
+    else if (pe < 0) score -= 20;
+    
+    // ROE scoring
+    if (roe > 0.20) score += 15;
+    else if (roe > 0.15) score += 10;
+    else if (roe < 0.05) score -= 10;
+    
+    // Revenue growth
+    if (rev_growth > 20) score += 15;
+    else if (rev_growth > 10) score += 8;
+    else if (rev_growth < 0) score -= 15;
+    
+    score = Math.max(0, Math.min(100, score));
+    
+    return {
+      score: +score.toFixed(1),
+      details: {
+        pe_ratio: pe ? +pe.toFixed(2) : null,
+        roe: roe ? +(roe * 100).toFixed(2) : null,
+        revenue_growth: +rev_growth.toFixed(2)
+      }
+    };
+  } catch (e) {
+    return { score: null, error: e.message };
+  }
+}
+
+/* ============================================================
+   3. FINNHUB API (Nieuws) + Keyword Sentiment
+   ============================================================ */
+async function fetchFinnhubSentiment(symbol) {
+  if (!apiKeys.finnhub) return { score: null, error: 'Geen Finnhub key' };
+  
+  try {
+    const to = new Date().toISOString().split('T')[0];
+    const from = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+    
+    const url = `https://finnhub.io/api/v1/company-news?symbol=${symbol}&from=${from}&to=${to}&token=${apiKeys.finnhub}`;
+    const resp = await fetch(url);
+    const data = await resp.json();
+    
+    if (!data.length) return { score: null, error: 'Geen nieuws' };
+    
+    // Keyword-based sentiment (zelfde logica als Python fallback)
+    const positive = ['surge', 'rally', 'beat', 'growth', 'upgrade', 'bullish', 'record', 'profit', 'strong', 'exceed'];
+    const negative = ['crash', 'drop', 'miss', 'loss', 'downgrade', 'bearish', 'lawsuit', 'debt', 'weak', 'decline'];
+    
+    let total = 0;
+    const headlines = data.slice(0, 15);
+    
+    for (const item of headlines) {
+      const text = `${item.headline || ''} ${item.summary || ''}`.toLowerCase();
+      const pos = positive.filter(w => text.includes(w)).length;
+      const neg = negative.filter(w => text.includes(w)).length;
+      total += (pos - neg);
+    }
+    
+    // Normaliseer naar -1..+1
+    const avg = Math.max(-1, Math.min(1, total / Math.max(headlines.length, 1)));
+    
+    // Converteer naar 0..100
+    const score = (avg + 1) * 50;
+    
+    return {
+      score: +score.toFixed(1),
+      details: {
+        avg_sentiment: +avg.toFixed(3),
+        articles_analyzed: headlines.length
+      }
+    };
+  } catch (e) {
+    return { score: null, error: e.message };
+  }
+}
+
+/* ============================================================
+   4. TECHNISCHE INDICATOREN (zelfde logica als Python)
    ============================================================ */
 const sma = (a, p) => a.length < p ? null : a.slice(-p).reduce((x, y) => x + y, 0) / p;
 
@@ -147,43 +260,50 @@ function master(components) {
 }
 
 /* ============================================================
-   3. ANALYSE VAN ÉÉN TICKER
+   5. VOLLEDIGE ANALYSE VAN ÉÉN TICKER (ALLE 4 COMPONENTEN)
    ============================================================ */
 async function analyze(symbol) {
-  const data = await fetchYahoo(symbol);
-  if (!data) return { symbol, error: 'Geen data / proxy geblokkeerd', master_score: null, components: {} };
-
-  const closes = data.candles.map(c => c.close);
+  setStatus(`⏳ ${symbol} analyseren...`);
+  
+  // Parallel ophalen voor snelheid
+  const [yahoo, fmp, finnhub] = await Promise.all([
+    fetchYahoo(symbol),
+    fetchFMP(symbol),
+    fetchFinnhubSentiment(symbol)
+  ]);
+  
+  if (!yahoo) {
+    return { symbol, error: 'Geen prijsdata', master_score: null, components: {} };
+  }
+  
+  const closes = yahoo.candles.map(c => c.close);
   const tech = techScore(closes);
-  const vol  = volScore(data.candles, data.volumes);
-
-  // Fundamentals + sentiment uit de Python-run, indien aanwezig
-  const py = baseData[symbol];
+  const vol  = volScore(yahoo.candles, yahoo.volumes);
+  
   const components = {
     technical:   tech.score,
     volume:      vol.score,
-    fundamental: py?.components?.fundamental ?? null,
-    sentiment:   py?.components?.sentiment   ?? null,
+    fundamental: fmp.score,
+    sentiment:   finnhub.score,
   };
-
+  
   return {
     symbol,
     master_score: master(components),
     components,
-    breakdown: { technical: tech, volume: vol },
-    source: py ? 'python+live' : 'live',
-    candles: data.candles,
-    volumes: data.volumes,
+    breakdown: { technical: tech, volume: vol, fundamental: fmp, sentiment: finnhub },
+    candles: yahoo.candles,
+    volumes: yahoo.volumes,
+    timestamp: new Date().toISOString()
   };
 }
 
 /* ============================================================
-   4. RENDERING
+   6. RENDERING
    ============================================================ */
 function allStocks() {
   const map = { ...baseData };
-  for (const s of watchlist) if (!map[s]) map[s] = { symbol: s, master_score: null, components: {}, pending: true };
-  for (const s in liveData) map[s] = { ...(map[s] || {}), ...liveData[s] };
+  for (const s in liveData) map[s] = liveData[s];
   return Object.values(map);
 }
 
@@ -225,7 +345,7 @@ function card(stock) {
           ${sc != null ? `<span class="live-dot w-1.5 h-1.5 rounded-full" style="background:${color}"></span>` : ''}
         </div>
         <p class="text-[10px] text-gray-600 uppercase tracking-wider mt-0.5 font-mono">
-          ${stock.error ? 'geen data' : stock.source === 'live' ? 'live · tech+vol' : stock.pending ? 'wacht op run' : 'volledige analyse'}
+          ${stock.error ? 'geen data' : 'volledige live analyse'}
         </p>
       </div>
       <div class="flex items-start gap-2">
@@ -247,7 +367,6 @@ function card(stock) {
 
   el.querySelector('.rm')?.addEventListener('click', () => removeTicker(stock.symbol));
   if (stock.candles) setTimeout(() => drawChart(stock, color), 30);
-  else setTimeout(() => lazyChart(stock.symbol, color), 30);
   return el;
 }
 
@@ -300,16 +419,6 @@ function drawChart(stock, color) {
   new ResizeObserver(() => chart.applyOptions({ width: box.clientWidth })).observe(box);
 }
 
-async function lazyChart(symbol, color) {
-  const box = document.getElementById(`chart-${symbol}`);
-  if (!box) return;
-  box.innerHTML = `<div class="flex items-center justify-center h-full text-gray-600 text-xs">chart laden…</div>`;
-  const d = await fetchYahoo(symbol, '6mo');
-  box.innerHTML = '';
-  if (!d) { box.innerHTML = `<div class="flex items-center justify-center h-full text-gray-600 text-xs">geen chart data</div>`; return; }
-  drawChart({ symbol, candles: d.candles, volumes: d.volumes }, color);
-}
-
 /* ---------- kleuren ---------- */
 function scoreClass(s) {
   if (s == null) return 'score-missing';
@@ -329,7 +438,7 @@ function scoreColor(s) {
 }
 
 /* ============================================================
-   5. ACTIES
+   7. ACTIES
    ============================================================ */
 const setStatus = t => document.getElementById('status').textContent = t;
 
@@ -339,10 +448,20 @@ async function addTickers(raw) {
     .map(s => s.trim()).filter(s => /^[A-Z][A-Z.\-]{0,9}$/.test(s)))];
   if (!symbols.length) { setStatus('⚠️ geen geldige ticker'); return; }
 
+  // Check API keys
+  if (!apiKeys.fmp || !apiKeys.finnhub) {
+    if (!confirm('API keys niet ingesteld. Fundamentals en Sentiment zullen ontbreken.\n\nNu instellen?')) {
+      // Doorgaan zonder keys
+    } else {
+      openSettings();
+      return;
+    }
+  }
+
   busy = true;
   const nieuw = symbols.filter(s => !watchlist.includes(s));
   watchlist = [...watchlist, ...nieuw];
-  save(LS_KEY, watchlist);
+  save(LS_LIST, watchlist);
   render();
 
   for (let i = 0; i < symbols.length; i++) {
@@ -353,7 +472,7 @@ async function addTickers(raw) {
   }
 
   const fails = symbols.filter(s => liveData[s]?.error);
-  setStatus(fails.length ? `⚠️ geen data: ${fails.join(', ')}` : `✅ ${symbols.length} ticker(s) live geanalyseerd`);
+  setStatus(fails.length ? `⚠️ geen data: ${fails.join(', ')}` : `✅ ${symbols.length} ticker(s) volledig geanalyseerd`);
   setTimeout(() => setStatus(''), 6000);
   busy = false;
 }
@@ -361,11 +480,36 @@ async function addTickers(raw) {
 function removeTicker(s) {
   watchlist = watchlist.filter(x => x !== s);
   delete liveData[s];
-  save(LS_KEY, watchlist);
+  save(LS_LIST, watchlist);
   render();
 }
 
+/* ---------- settings modal ---------- */
+function openSettings() {
+  document.getElementById('fmpKey').value = apiKeys.fmp || '';
+  document.getElementById('finnhubKey').value = apiKeys.finnhub || '';
+  document.getElementById('settingsModal').classList.remove('hidden');
+}
+
+document.getElementById('settingsBtn').addEventListener('click', openSettings);
+document.getElementById('closeSettings').addEventListener('click', () => {
+  document.getElementById('settingsModal').classList.add('hidden');
+});
+document.getElementById('cancelSettings').addEventListener('click', () => {
+  document.getElementById('settingsModal').classList.add('hidden');
+});
+document.getElementById('saveSettings').addEventListener('click', () => {
+  apiKeys.fmp = document.getElementById('fmpKey').value.trim();
+  apiKeys.finnhub = document.getElementById('finnhubKey').value.trim();
+  save(LS_KEYS, apiKeys);
+  document.getElementById('settingsModal').classList.add('hidden');
+  setStatus('✅ API keys opgeslagen');
+  setTimeout(() => setStatus(''), 3000);
+});
+
+/* ---------- boot ---------- */
 async function boot() {
+  // Probeer results.json te laden (optioneel, voor Python-run data)
   try {
     const r = await fetch(`${DATA_URL}?t=${Date.now()}`);
     const j = await r.json();
@@ -374,10 +518,24 @@ async function boot() {
     document.getElementById('lastUpdate').textContent =
       'Python-run: ' + ts.toLocaleString('nl-NL', { dateStyle: 'short', timeStyle: 'short' });
   } catch (e) {
-    setStatus('⚠️ results.json niet gelezen — live modus');
+    // Geen results.json, geen probleem
   }
+  
   render();
-  if (watchlist.length) addTickers(watchlist.join(' '));
+  
+  // Laad watchlist tickers automatisch
+  if (watchlist.length) {
+    addTickers(watchlist.join(' '));
+  }
+  
+  // Toon settings modal als keys ontbreken
+  if (!apiKeys.fmp || !apiKeys.finnhub) {
+    setTimeout(() => {
+      if (confirm('Welkom! Stel nu je API keys in voor volledige analyse.\n\nJe kunt gratis keys ophalen bij:\n• Financial Modeling Prep (FMP)\n• Finnhub\n\nNu instellen?')) {
+        openSettings();
+      }
+    }, 1000);
+  }
 }
 
 /* ---------- events ---------- */
@@ -394,7 +552,7 @@ document.getElementById('refreshBtn').addEventListener('click', () => {
 });
 document.getElementById('clearBtn').addEventListener('click', () => {
   if (!confirm('Alle zelf toegevoegde tickers verwijderen?')) return;
-  watchlist = []; liveData = {}; save(LS_KEY, watchlist); render();
+  watchlist = []; liveData = {}; save(LS_LIST, watchlist); render();
 });
 
 boot();
